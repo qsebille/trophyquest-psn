@@ -2,7 +2,7 @@ import {AuthorizationPayload} from "psn-api";
 import {Pool} from "pg";
 import {insertTrophyQuestData} from "../postgres/trophyquest-app-insert";
 import {loadPlayedSuiteSnapshot, loadPlayerSyncState} from "../postgres/trophyquest-player-select";
-import {fetchPsnPlayer} from "../psn/player";
+import {fetchPsnPlayer, PsnPlayer} from "../psn/player";
 import {fetchPlayedSuiteInventory, fetchPlayedSuites} from "../psn/played-suite";
 import {fetchPlayerTrophies} from "../psn/suite-data";
 import {computeTrophyQuestPlayerUuid} from "../utils/uuid";
@@ -18,12 +18,34 @@ export async function synchronizePlayer(
     scheduledPlayer?: TrophyQuestPlayerToRefresh,
 ) {
     const player = await fetchPsnPlayer(auth, pseudo);
+    return synchronizeResolvedPlayer(pool, auth, player, mode, scheduledPlayer);
+}
+
+export async function importNewPlayer(pool: Pool, auth: AuthorizationPayload, pseudo: string) {
+    const player = await fetchPsnPlayer(auth, pseudo);
+    const playerId = computeTrophyQuestPlayerUuid(player.id);
+    const result = await synchronizeResolvedPlayer(pool, auth, player, "import", undefined, true);
+    if (result === null && !await loadPlayerSyncState(pool, playerId)) {
+        throw new Error("The player changed during the PSN import. Retry the import.");
+    }
+    return playerId;
+}
+
+async function synchronizeResolvedPlayer(
+    pool: Pool,
+    auth: AuthorizationPayload,
+    player: PsnPlayer,
+    mode: "import" | "incremental" | "reconcile",
+    scheduledPlayer?: TrophyQuestPlayerToRefresh,
+    newPlayerOnly = false,
+) {
     const playerId = computeTrophyQuestPlayerUuid(player.id);
     if (scheduledPlayer && playerId !== scheduledPlayer.id) {
         throw new Error("The PSN account does not match the scheduled player");
     }
 
     const state = await loadPlayerSyncState(pool, playerId);
+    if (newPlayerOnly && state) return null;
     if (scheduledPlayer && state?.version !== scheduledPlayer.version) return null;
     const cutoff = state?.cutoff ?? null;
 

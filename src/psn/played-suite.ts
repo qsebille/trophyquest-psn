@@ -1,4 +1,5 @@
 import {AuthorizationPayload} from "psn-api";
+import {isAccessDenied, PlayerAccessError} from "./player-access-error";
 
 
 const BATCH_SIZE = 200
@@ -44,7 +45,12 @@ async function readPlayedSuites(
         const response = await getUserTitles(auth, accountId, options);
         pagesRead++;
         if (!Array.isArray(response?.trophyTitles)) {
-            throw new Error("PSN did not return a trophy title list");
+            const message = "PSN did not return a trophy title list";
+            const error = (response as { error?: { message?: string } } | undefined)?.error;
+            if (error?.message && isAccessDenied(error.message)) {
+                throw new PlayerAccessError("PRIVATE_TROPHIES", message);
+            }
+            throw new Error(message);
         }
         if (inventory) {
             if (!Number.isSafeInteger(response.totalItemCount) || response.totalItemCount < 0

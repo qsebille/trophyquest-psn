@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, {before, mock} from "node:test";
 
+import {PlayerAccessError} from "./player-access-error";
 import {fetchPlayedSuiteInventory, fetchPlayedSuites} from "./played-suite.js";
 
 let mockFetch: (url: string) => Promise<Response>;
@@ -69,4 +70,13 @@ test("rejects inconsistent or inaccessible inventories", async (t) => {
             await assert.rejects(fetchPlayedSuiteInventory({accessToken: "test"}, "player"), message);
         });
     }
+});
+
+test("distinguishes private trophies from a temporary PSN failure", async () => {
+    const auth = {accessToken: "test"};
+    mockFetch = async () => Response.json({error: {message: "Forbidden"}}, {status: 403});
+    await assert.rejects(fetchPlayedSuites(auth, "player"), {status: "PRIVATE_TROPHIES"});
+
+    mockFetch = async () => Response.json({error: {message: "Service unavailable"}}, {status: 503});
+    await assert.rejects(fetchPlayedSuites(auth, "player"), error => !(error instanceof PlayerAccessError));
 });

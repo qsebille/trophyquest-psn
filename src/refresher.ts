@@ -1,4 +1,5 @@
 import {getMandatoryParam} from "./config/get-mandatory-param";
+import {getNpsso} from "./config/npsso";
 import {insertFailureMetadata, insertSuccessMetadata} from "./postgres/trophyquest-metadata-insert";
 import {recordRefreshFailure, selectPlayers} from "./postgres/trophyquest-player-select";
 import {buildPostgresPool} from "./postgres/utils/pool";
@@ -27,8 +28,8 @@ async function runRefresher(): Promise<void> {
         try {
             const players = await selectPlayers(pool, playerLimit, reconciliationInterval);
             if (players.length > 0) {
-                const auth = await getAuthorizationPayload(getMandatoryParam("NPSSO"));
-                const failures: unknown[] = [];
+                const auth = await getAuthorizationPayload(await getNpsso());
+                let failures = 0;
                 let reconciliationBudget = reconciliationLimit;
                 for (const player of players) {
                     const reconcile = player.reconciliationDue && reconciliationBudget > 0;
@@ -40,9 +41,9 @@ async function runRefresher(): Promise<void> {
                         } else if (reconcile) {
                             console.info(`PSN reconciliation succeeded for ${player.id}: ${deletedLinks} links removed`);
                         }
-                    } catch (err) {
-                        console.error(`PSN ${reconcile ? "reconciliation" : "refresh"} failed for ${player.id}`, err);
-                        failures.push(err);
+                    } catch {
+                        console.error(`PSN ${reconcile ? "reconciliation" : "refresh"} failed for ${player.id}`);
+                        failures++;
                         try {
                             await recordRefreshFailure(pool, player, reconcile);
                         } catch (recordError) {
@@ -50,8 +51,8 @@ async function runRefresher(): Promise<void> {
                         }
                     }
                 }
-                if (failures.length > 0) {
-                    throw new AggregateError(failures, `${failures.length} PSN player refreshes failed`);
+                if (failures > 0) {
+                    throw new Error(`${failures} PSN player refreshes failed`);
                 }
             }
         } finally {
@@ -70,7 +71,9 @@ export const handler = async (): Promise<void> => {
     await runRefresher();
 };
 
-if (!process.env.LAMBDA_TASK_ROOT) {
+if (!process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    const {config} = await import("dotenv");
+    config();
     runRefresher().catch((e) => {
         console.error(e);
         process.exitCode = 1;

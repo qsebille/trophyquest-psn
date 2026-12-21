@@ -1,13 +1,23 @@
 import {setTimeout as delay} from "node:timers/promises";
 import {parseArgs} from "node:util";
 import {getMandatoryParam} from "./config/get-mandatory-param.js";
+import {getNpsso} from "./config/npsso";
 import {insertFailureMetadata, insertSuccessMetadata} from "./postgres/trophyquest-metadata-insert";
 import {buildPostgresPool} from "./postgres/utils/pool";
 import {getAuthorizationPayload} from "./psn/auth";
+import {PlayerAccessError} from "./psn/player-access-error";
 import {MAX_ATTEMPTS, processPlayerImport} from "./trophyquest/player-import";
 import {importNewPlayer, synchronizePlayer} from "./trophyquest/player-sync";
 
 const lambdaName = "psn-fetcher";
+
+// Keep the import status without passing raw PSN responses to logs or metadata.
+function reportImportFailure(error: unknown): never {
+    if (error instanceof PlayerAccessError) {
+        throw new PlayerAccessError(error.status, error.status);
+    }
+    throw new Error("PSN player import failed");
+}
 
 async function runFetcher(profileName?: string, requestId?: string): Promise<void> {
     const startTime = Date.now();
@@ -18,14 +28,15 @@ async function runFetcher(profileName?: string, requestId?: string): Promise<voi
         try {
             if (requestId) {
                 await processPlayerImport(pool, requestId, async onlineId => {
-                    const auth = await getAuthorizationPayload(getMandatoryParam("NPSSO"));
-                    return importNewPlayer(pool, auth, onlineId);
+                    const auth = await getAuthorizationPayload(await getNpsso());
+                    return importNewPlayer(pool, auth, onlineId).catch(reportImportFailure);
                 });
             } else {
                 profileName = profileName || getMandatoryParam("PROFILE_NAME");
                 console.info(`Fetching all PSN data for profile ${profileName}`);
-                const auth = await getAuthorizationPayload(getMandatoryParam("NPSSO"));
-                const result = await synchronizePlayer(pool, auth, profileName, "import");
+                const auth = await getAuthorizationPayload(await getNpsso());
+                const result = await synchronizePlayer(pool, auth, profileName, "import")
+                    .catch(reportImportFailure);
                 if (result === null) {
                     throw new Error("The player changed during the PSN import. Retry the import.");
                 }
@@ -69,7 +80,7 @@ async function runLocalFetcher() {
     }
 }
 
-if (!process.env.LAMBDA_TASK_ROOT) {
+if (!process.env.AWS_LAMBDA_FUNCTION_NAME) {
     runLocalFetcher().catch((e) => {
         console.error(e);
         process.exitCode = 1;

@@ -1,9 +1,12 @@
 import {Pool} from "pg";
 import {TrophyQuestPlayerToRefresh} from "../trophyquest/player-to-refresh";
 
+export type RefreshCandidate = TrophyQuestPlayerToRefresh & {ageSeconds: number | null};
+
 export async function selectPlayers(pool: Pool, limit: number, reconciliationIntervalDays: number) {
-    const result = await pool.query<TrophyQuestPlayerToRefresh>(`
-        SELECT id, pseudo, version, "reconciliationDue"
+    const result = await pool.query<RefreshCandidate>(`
+        SELECT id, pseudo, version, "reconciliationDue",
+               FLOOR(EXTRACT(EPOCH FROM (now() - updated_at)))::double precision AS "ageSeconds"
         FROM (
             SELECT id, pseudo, xmin::text AS version, updated_at, last_reconciliation_attempt_at,
                    (last_reconciled_at IS NULL OR last_reconciled_at <= now() - make_interval(days => $2))

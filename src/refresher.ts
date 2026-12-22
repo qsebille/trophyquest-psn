@@ -1,6 +1,8 @@
+import {Pool} from "pg";
+import {emitMetrics} from "./utils/metrics";
 import {getMandatoryParam} from "./config/get-mandatory-param";
 import {insertFailureMetadata, insertSuccessMetadata} from "./postgres/trophyquest-metadata-insert";
-import {recordRefreshFailure, selectPlayers} from "./postgres/trophyquest-player-select";
+import {recordRefreshFailure, RefreshCandidate, selectPlayers} from "./postgres/trophyquest-player-select";
 import {buildPostgresPool} from "./postgres/utils/pool";
 import {authenticate} from "./psn/auth";
 import {synchronizePlayer} from "./trophyquest/player-sync";
@@ -15,6 +17,71 @@ function readInteger(name: string, value: string, minimum: number) {
     return result;
 }
 
+export async function refreshBatch(
+    pool: Pool,
+    players: RefreshCandidate[],
+    reconciliationLimit: number,
+    {authorize = authenticate, sync = synchronizePlayer, recordFailure = recordRefreshFailure} = {},
+) {
+    const counts = {
+        PlayersSelected: players.length,
+        PlayersRefreshed: 0,
+        PlayersSkipped: 0,
+        PlayersFailed: 0,
+        ReconciliationsSucceeded: 0,
+        ReconciliationsSkipped: 0,
+        ReconciliationsFailed: 0,
+    };
+    let authenticated = false;
+    try {
+        if (!players.length) return;
+        const auth = await authorize(lambdaName);
+        authenticated = true;
+        let reconciliationBudget = reconciliationLimit;
+        for (const player of players) {
+            const reconcile = player.reconciliationDue && reconciliationBudget > 0;
+            if (reconcile) reconciliationBudget--;
+            try {
+                const deletedLinks = await sync(pool, auth, player.pseudo, reconcile ? "reconcile" : "incremental", player);
+                if (deletedLinks === null) {
+                    counts.PlayersSkipped++;
+                    if (reconcile) counts.ReconciliationsSkipped++;
+                    console.info(`PSN refresh skipped for ${player.id}: player changed concurrently`);
+                } else {
+                    counts.PlayersRefreshed++;
+                    if (!reconcile) continue;
+                    counts.ReconciliationsSucceeded++;
+                    console.info(`PSN reconciliation succeeded for ${player.id}: ${deletedLinks} links removed`);
+                }
+            } catch {
+                console.error(`PSN ${reconcile ? "reconciliation" : "refresh"} failed for ${player.id}`);
+                counts.PlayersFailed++;
+                if (reconcile) counts.ReconciliationsFailed++;
+                try {
+                    await recordFailure(pool, player, reconcile);
+                } catch (recordError) {
+                    console.error(`Could not record the failed attempt for ${player.id}`, recordError);
+                }
+            }
+        }
+        if (counts.PlayersFailed > 0) {
+            throw new Error(`${counts.PlayersFailed} PSN player refreshes failed`);
+        }
+    } finally {
+        let oldest = -1;
+        for (const {ageSeconds} of players) {
+            if (ageSeconds !== null && Number.isFinite(ageSeconds)) oldest = Math.max(oldest, ageSeconds);
+        }
+        const outcome = !players.length ? "EmptyBatch" : !authenticated ? "AuthenticationFailed"
+            : counts.PlayersFailed ? "PlayerFailures" : counts.PlayersRefreshed ? "Refreshed" : "AllSkipped";
+        emitMetrics(lambdaName, outcome, {
+            ...counts,
+            EmptyBatch: Number(!players.length),
+            ...(oldest >= 0 && {OldestEligiblePlayerAgeSeconds: oldest}),
+        }, {OldestEligiblePlayerAgeSeconds: "Seconds"});
+    }
+}
+
 async function runRefresher(): Promise<void> {
     const startTime = Date.now();
     console.info("🟢 PSN Refresher: Start");
@@ -26,34 +93,7 @@ async function runRefresher(): Promise<void> {
         const pool = buildPostgresPool();
         try {
             const players = await selectPlayers(pool, playerLimit, reconciliationInterval);
-            if (players.length > 0) {
-                const auth = await authenticate(lambdaName);
-                let failures = 0;
-                let reconciliationBudget = reconciliationLimit;
-                for (const player of players) {
-                    const reconcile = player.reconciliationDue && reconciliationBudget > 0;
-                    if (reconcile) reconciliationBudget--;
-                    try {
-                        const deletedLinks = await synchronizePlayer(pool, auth, player.pseudo, reconcile ? "reconcile" : "incremental", player);
-                        if (deletedLinks === null) {
-                            console.info(`PSN refresh skipped for ${player.id}: player changed concurrently`);
-                        } else if (reconcile) {
-                            console.info(`PSN reconciliation succeeded for ${player.id}: ${deletedLinks} links removed`);
-                        }
-                    } catch {
-                        console.error(`PSN ${reconcile ? "reconciliation" : "refresh"} failed for ${player.id}`);
-                        failures++;
-                        try {
-                            await recordRefreshFailure(pool, player, reconcile);
-                        } catch (recordError) {
-                            console.error(`Could not record the failed attempt for ${player.id}`, recordError);
-                        }
-                    }
-                }
-                if (failures > 0) {
-                    throw new Error(`${failures} PSN player refreshes failed`);
-                }
-            }
+            await refreshBatch(pool, players, reconciliationLimit);
         } finally {
             await pool.end();
         }

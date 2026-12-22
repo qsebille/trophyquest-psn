@@ -294,3 +294,49 @@ For preventive reminders use Maximum >= 45 and >= 55 on hourly
 can leave the previous maximum in the current hour. Verify recovery with
 a fresh sample. Rewriting the same cookie resets the age too. This measures
 parameter age, not Sony cookie issuance, validity or expiration.
+
+## Scheduled player freshness
+
+The refresher emits one additional EMF event per selected batch, including
+empty batches and authentication failures. It uses `TrophyQuest/PSN` with
+`Service=psn-refresher`. Local runs are silent for EMF. No player identifier,
+credential or raw error is included in the event.
+
+| Metric                                                                  | Interpretation                                                                           |
+|-------------------------------------------------------------------------|------------------------------------------------------------------------------------------|
+| PlayersSelected                                                         | Batch size before authentication                                                         |
+| EmptyBatch                                                              | 1 for an empty selection (no authentication), otherwise 0                                |
+| PlayersRefreshed                                                        | Committed synchronizations, including runs with no new trophies                          |
+| PlayersSkipped                                                          | Concurrent changes prevented synchronization                                             |
+| PlayersFailed                                                           | Player synchronization errors after authentication                                       |
+| ReconciliationsSucceeded, ReconciliationsSkipped, ReconciliationsFailed | Subsets of the corresponding player counts, only when reconciliation budget was consumed |
+| OldestEligiblePlayerAgeSeconds                                          | Maximum whole seconds since player.updated_at at selection, before any processing        |
+
+Use Sum for counts and Maximum for age. The oldest players are selected
+before reconciliation ordering and the limit always allows at least one.
+Null, future and non-finite ages are ignored. No valid age means no age
+sample. This gauges queue age only. Other writes, including failure tracking
+if an update trigger changes updated_at, can affect it. Exact per-player
+success age would require a dedicated persisted timestamp.
+
+The log-only Outcome is EmptyBatch, AuthenticationFailed, AllSkipped,
+Refreshed or PlayerFailures. AuthenticationFailed keeps the selection and
+age but all processing counts are zero. PlayerFailures preserves partial
+successes and the invocation still fails. Counts include retries and do not
+represent unique players. Selection errors and hard timeouts may produce
+no batch event. Missing data is not zero. Keep monitoring Lambda errors
+and invocations independently.
+
+In CloudWatch Logs Insights on the refresher log group, compare the latest
+successful authentication and latest batch with committed work within the
+selected time range. These are event times, not individual commit times.
+
+```text
+fields @timestamp, Service, PsnFailure, PlayersRefreshed
+| filter Service = "psn-refresher" and (PsnFailure = 0 or PlayersRefreshed > 0)
+| fields ispresent(PlayersRefreshed) as isRefreshBatch
+| stats max(@timestamp) as latest by isRefreshBatch
+```
+
+The false group represents successful authentication and true represents
+committed work. An absent group indicates no matching event in the window.

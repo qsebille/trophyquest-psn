@@ -8,10 +8,13 @@ test("should_emit_safe_stage_metrics_and_keep_rotation_silent", async t => {
     process.env = {...original, AWS_LAMBDA_FUNCTION_NAME: "test"};
     const lines: string[] = [];
     t.mock.method(process.stdout, "write", (line: string) => { lines.push(line); return true; });
+    const now = Date.UTC(2026, 11, 22);
+    t.mock.method(Date, "now", () => now);
+    let modified: Date | undefined = new Date(now - 45.5 * 86_400_000);
     let ssmError: Error | undefined;
     t.mock.method(SSMClient.prototype, "send", async () => {
         if (ssmError) throw ssmError;
-        return {Parameter: {Value: "private-cookie"}};
+        return {Parameter: {Value: "private-cookie", LastModifiedDate: modified}};
     });
     let status = 302;
     let query = "code=private-code";
@@ -26,6 +29,14 @@ test("should_emit_safe_stage_metrics_and_keep_rotation_silent", async t => {
     assert.equal(lines.length, 0);
     await authenticate("psn-fetcher");
     const success = JSON.parse(lines[0]);
+    assert.equal(success.NpssoAgeDays, 45);
+    assert.deepEqual(success._aws.CloudWatchMetrics[0].Metrics.find((m: {Name: string}) => m.Name === "NpssoAgeDays"),
+        {Name: "NpssoAgeDays", Unit: "None"});
+    for (modified of [undefined, new Date(NaN), new Date(now + 1)]) {
+        await authenticate("psn-refresher");
+        assert.doesNotMatch(lines.at(-1)!, /NpssoAgeDays/);
+    }
+    modified = new Date(now);
     assert.equal(success.Service, "psn-fetcher");
     assert.equal(success.SsmFailure, 0);
     assert.equal(success.PsnFailure, 0);
@@ -43,6 +54,7 @@ test("should_emit_safe_stage_metrics_and_keep_rotation_silent", async t => {
         await assert.rejects(authenticate("psn-refresher"), {category, message: "PSN authentication failed"});
         const event = JSON.parse(lines.at(-1)!);
         assert.equal(event.Service, "psn-refresher");
+        assert.equal(event.NpssoAgeDays, 0);
         assert.equal(event.PsnFailure, 1);
         assert.equal(event[category], 1);
         assert.equal(event.PsnRejected, Number(category === "PsnRejected"));
@@ -53,9 +65,10 @@ test("should_emit_safe_stage_metrics_and_keep_rotation_silent", async t => {
         await assert.rejects(authenticate("psn-fetcher"), {category});
         const event = JSON.parse(lines.at(-1)!);
         assert.equal(event.Outcome, category);
+        assert.doesNotMatch(lines.at(-1)!, /NpssoAgeDays/);
         assert.equal(event.SsmFailure, 1);
         assert.equal(event.PsnFailure, undefined);
     }
-    assert.equal(lines.length, 13);
+    assert.equal(lines.length, 16);
     assert.doesNotMatch(lines.join(""), /private/);
 });

@@ -52,12 +52,15 @@ export async function getAuthorizationPayload(npsso: string): Promise<Authorizat
 
 export async function authenticate(service: "psn-fetcher" | "psn-refresher"): Promise<AuthorizationPayload> {
     let payload;
+    let ageDays: number | undefined;
     try {
-        payload = await getAuthorizationPayload(await getNpsso());
+        const credential = await getNpsso();
+        ageDays = credential.ageDays;
+        payload = await getAuthorizationPayload(credential.value);
     } catch (error) {
-        if (error instanceof AuthFailure) recordAuthentication(service, error.category);
+        if (error instanceof AuthFailure) recordAuthentication(service, error.category, ageDays);
         throw error;
     }
-    recordAuthentication(service);
+    recordAuthentication(service, undefined, ageDays);
     return payload;
 }

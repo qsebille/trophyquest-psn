@@ -1,9 +1,8 @@
 import {getMandatoryParam} from "./config/get-mandatory-param";
-import {getNpsso} from "./config/npsso";
 import {insertFailureMetadata, insertSuccessMetadata} from "./postgres/trophyquest-metadata-insert";
 import {recordRefreshFailure, selectPlayers} from "./postgres/trophyquest-player-select";
 import {buildPostgresPool} from "./postgres/utils/pool";
-import {getAuthorizationPayload} from "./psn/auth";
+import {authenticate} from "./psn/auth";
 import {synchronizePlayer} from "./trophyquest/player-sync";
 
 const lambdaName = "psn-refresher";
@@ -28,7 +27,7 @@ async function runRefresher(): Promise<void> {
         try {
             const players = await selectPlayers(pool, playerLimit, reconciliationInterval);
             if (players.length > 0) {
-                const auth = await getAuthorizationPayload(await getNpsso());
+                const auth = await authenticate(lambdaName);
                 let failures = 0;
                 let reconciliationBudget = reconciliationLimit;
                 for (const player of players) {

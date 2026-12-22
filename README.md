@@ -1,6 +1,7 @@
 # TrophyQuest PSN Fetcher
 
-Minimal micro-service to **fetch PSN games & trophies** using [`psn-api`](https://www.npmjs.com/package/psn-api), and store them in **PostgreSQL**.
+Minimal micro-service to **fetch PSN games & trophies** using [`psn-api`](https://www.npmjs.com/package/psn-api), and
+store them in **PostgreSQL**.
 
 This project is designed to be run locally or deployed as AWS Lambda functions.
 
@@ -15,7 +16,8 @@ This project is designed to be run locally or deployed as AWS Lambda functions.
 
 - **Node.js** (24 recommended, matching CI)
 - **PostgreSQL** (accessible locally or remotely)
-- **NPSSO Code**: Required for PSN authentication. You can obtain it by logging into [ca.account.sony.com](https://ca.account.sony.com/api/v1/ssocookie) and retrieving the `npsso` cookie value.
+- **NPSSO Code**: Required for PSN authentication. You can obtain it by logging
+  into [ca.account.sony.com](https://ca.account.sony.com/api/v1/ssocookie) and retrieving the `npsso` cookie value.
 
 ## ⚙️ Configuration
 
@@ -39,20 +41,20 @@ PLAYER_LIMIT=1
 CONCURRENCY=5
 ```
 
-| Variable       | Description                                            |
-|:---------------|:-------------------------------------------------------|
-| `NPSSO`        | Local PSN authentication only.                  |
-| `PG_HOST`      | PostgreSQL database host.                              |
-| `PG_PORT`      | Database port (e.g., 5432).                            |
-| `PG_DATABASE`  | Database name.                                         |
-| `PG_USER`      | PostgreSQL user.                                       |
-| `PG_PASSWORD`  | PostgreSQL password.                                   |
-| `PG_SSL`       | Enable SSL for PostgreSQL (`true`/`false`).            |
-| `PROFILE_NAME` | PSN Online ID to be processed by the fetcher.          |
-| `PLAYER_LIMIT` | Maximum number of players refreshed per invocation.   |
-| `RECONCILIATION_INTERVAL_DAYS` | Days between complete inventories for a player (default `7`). |
-| `RECONCILIATION_PLAYER_LIMIT` | Maximum complete reconciliation attempts per invocation (default `1`, `0` disables). |
-| `CONCURRENCY`  | Number of concurrent requests allowed for the PSN API. |
+| Variable                       | Description                                                                          |
+|:-------------------------------|:-------------------------------------------------------------------------------------|
+| `NPSSO`                        | Local PSN authentication only.                                                       |
+| `PG_HOST`                      | PostgreSQL database host.                                                            |
+| `PG_PORT`                      | Database port (e.g., 5432).                                                          |
+| `PG_DATABASE`                  | Database name.                                                                       |
+| `PG_USER`                      | PostgreSQL user.                                                                     |
+| `PG_PASSWORD`                  | PostgreSQL password.                                                                 |
+| `PG_SSL`                       | Enable SSL for PostgreSQL (`true`/`false`).                                          |
+| `PROFILE_NAME`                 | PSN Online ID to be processed by the fetcher.                                        |
+| `PLAYER_LIMIT`                 | Maximum number of players refreshed per invocation.                                  |
+| `RECONCILIATION_INTERVAL_DAYS` | Days between complete inventories for a player (default `7`).                        |
+| `RECONCILIATION_PLAYER_LIMIT`  | Maximum complete reconciliation attempts per invocation (default `1`, `0` disables). |
+| `CONCURRENCY`                  | Number of concurrent requests allowed for the PSN API.                               |
 
 ## Played suite reconciliation
 
@@ -96,6 +98,7 @@ npm install
 ## ☁️ Deployment
 
 The project includes handlers for AWS Lambda:
+
 - **Fetcher**: `src/fetcher.ts` (handler: `handler`)
 - **Refresher**: `src/refresher.ts` (handler: `handler`)
 
@@ -240,3 +243,39 @@ expired, fix SSM and roll forward. Leave SSM and IAM intact.
 aws lambda update-alias --function-name trophyquest-psn-fetcher --name prod --function-version "${old_fetcher:?}"
 aws lambda update-alias --function-name trophyquest-psn-refresher --name prod --function-version "${old_refresher:?}"
 ```
+
+## Authentication metrics (CloudWatch alarm contract)
+
+Both Lambda handlers write one newline-delimited Embedded Metric Format (EMF)
+object to stdout per completed authentication attempt. No additional AWS API
+call is required. Keep the JSON object at the log event root and verify EMF
+extraction after deployment. Local runs and the rotation helper emit no metrics.
+
+Namespace: `TrophyQuest/PSN`. Single dimension: `Service` (`psn-fetcher` or
+`psn-refresher`). All metrics use Count, with 1 for true and 0 for false.
+
+| Metric         | Meaning                                                                                                                     |
+|----------------|-----------------------------------------------------------------------------------------------------------------------------|
+| SsmFailure     | Parameter read failed, missing or blank. Published on every attempt.                                                        |
+| PsnFailure     | Either PSN exchange failed. Published only after a successful SSM read.                                                     |
+| PsnRejected    | Authorization returned HTTP 401 or an explicit access_denied/login_required redirect. This does not prove NPSSO expiration. |
+| PsnUnavailable | Authorization returned 408, 429, 5xx, temporarily_unavailable or server_error, or a recognized transport failure occurred.  |
+| PsnUnknown     | Other failures including ambiguous redirects and token responses without an access token.                                   |
+
+The last three metrics share the sampling rules of PsnFailure. Exactly one
+is 1 on PSN failure. All are 0 on success. The log-only Outcome field is
+Success, a PSN category above, or SsmMissing, SsmEmpty, SsmDenied,
+SsmUnavailable or SsmUnknown. No raw exceptions, tokens or player identifiers
+are included. The authorize request mirrors psn-api 2.18.0 with manual redirect
+handling and a 15-second timeout. Review it when upgrading psn-api. The SDK
+token exchange hides HTTP status, so missing tokens do not imply rejection.
+
+For alarms, use Maximum >= 1 per service for any SSM failure. For repeated
+PSN failures, distinguish PsnRejected from PsnUnavailable and PsnUnknown.
+Use Minimum >= 1 for two populated hourly refresher periods to detect two
+periods with failures and no success. This is not an exact consecutive-call
+counter. Retries can share a period. Treat missing samples as missing, never
+as evidence of rejection or recovery. Idle imports, empty batches and hard
+timeouts can produce no samples. Monitor Lambda invocations and errors
+separately. SampleCount on PsnFailure counts completed PSN authentication
+attempts, not refreshed players.

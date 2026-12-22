@@ -61,7 +61,7 @@ test("should_decrypt_once_per_invocation_and_use_rotated_credentials", async t =
         const cookie = new Headers(init.headers).get("cookie");
         if (cookie) {
             cookies.push(cookie);
-            return new Response(null, {headers: {location: "redirect/?code=test"}});
+            return new Response(null, {status: 302, headers: {location: "com.scee.psxandroid.scecompcall://redirect/?code=test"}});
         }
         if (authenticated && init.method === "POST") return Response.json({access_token: "test"});
         throw new Error("sensitive PSN response");

@@ -1,10 +1,9 @@
 import {setTimeout as delay} from "node:timers/promises";
 import {parseArgs} from "node:util";
 import {getMandatoryParam} from "./config/get-mandatory-param.js";
-import {getNpsso} from "./config/npsso";
 import {insertFailureMetadata, insertSuccessMetadata} from "./postgres/trophyquest-metadata-insert";
 import {buildPostgresPool} from "./postgres/utils/pool";
-import {getAuthorizationPayload} from "./psn/auth";
+import {authenticate} from "./psn/auth";
 import {PlayerAccessError} from "./psn/player-access-error";
 import {MAX_ATTEMPTS, processPlayerImport} from "./trophyquest/player-import";
 import {importNewPlayer, synchronizePlayer} from "./trophyquest/player-sync";
@@ -28,13 +27,13 @@ async function runFetcher(profileName?: string, requestId?: string): Promise<voi
         try {
             if (requestId) {
                 await processPlayerImport(pool, requestId, async onlineId => {
-                    const auth = await getAuthorizationPayload(await getNpsso());
+                    const auth = await authenticate(lambdaName);
                     return importNewPlayer(pool, auth, onlineId).catch(reportImportFailure);
                 });
             } else {
                 profileName = profileName || getMandatoryParam("PROFILE_NAME");
                 console.info(`Fetching all PSN data for profile ${profileName}`);
-                const auth = await getAuthorizationPayload(await getNpsso());
+                const auth = await authenticate(lambdaName);
                 const result = await synchronizePlayer(pool, auth, profileName, "import")
                     .catch(reportImportFailure);
                 if (result === null) {

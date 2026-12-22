@@ -1,3 +1,4 @@
+import {AuthFailure} from "../psn/auth-metrics";
 import {GetParameterCommand, SSMClient} from "@aws-sdk/client-ssm";
 import {getMandatoryParam} from "./get-mandatory-param";
 
@@ -20,13 +21,18 @@ export async function getNpsso(): Promise<string> {
         parameter = response.Parameter;
     } catch (error) {
         if (error instanceof Error && error.name === "ParameterNotFound") {
-            throw new Error(`Missing SSM parameter ${parameterName}`);
+            throw new AuthFailure("SsmMissing", `Missing SSM parameter ${parameterName}`);
         }
-        throw new Error(`Could not read SSM parameter ${parameterName}`);
+        const name = error instanceof Error ? error.name : "";
+        const status = (error as {$metadata?: {httpStatusCode?: number}} | null)?.$metadata?.httpStatusCode;
+        const denied = name === "AccessDeniedException" || status === 403;
+        const temporary = status === 429 || (status && status >= 500)
+            || ["TimeoutError", "ThrottlingException", "TooManyUpdates"].includes(name);
+        throw new AuthFailure(denied ? "SsmDenied" : temporary ? "SsmUnavailable" : "SsmUnknown", `Could not read SSM parameter ${parameterName}`);
     }
 
-    if (!parameter) throw new Error(`Missing SSM parameter ${parameterName}`);
+    if (!parameter) throw new AuthFailure("SsmMissing", `Missing SSM parameter ${parameterName}`);
     const value = parameter.Value?.trim();
-    if (!value) throw new Error(`Empty SSM parameter ${parameterName}`);
+    if (!value) throw new AuthFailure("SsmEmpty", `Empty SSM parameter ${parameterName}`);
     return value;
 }

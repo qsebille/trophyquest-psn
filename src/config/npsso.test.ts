@@ -15,7 +15,7 @@ afterEach(() => {
 test("should_read_only_the_local_variable_outside_lambda", async t => {
     delete process.env.AWS_LAMBDA_FUNCTION_NAME;
     const send = t.mock.method(SSMClient.prototype, "send", async () => ({}));
-    assert.equal(await getNpsso(), "local");
+    assert.deepEqual(await getNpsso(), {value: "local"});
     process.env.NPSSO = " ";
     await assert.rejects(getNpsso(), /empty/);
     delete process.env.NPSSO;

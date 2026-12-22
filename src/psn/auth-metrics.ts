@@ -7,11 +7,12 @@ export class AuthFailure extends Error {
     }
 }
 
-export function recordAuthentication(service: "psn-fetcher" | "psn-refresher", failure?: Failure) {
+export function recordAuthentication(service: "psn-fetcher" | "psn-refresher", failure?: Failure, ageDays?: number) {
     if (!process.env.AWS_LAMBDA_FUNCTION_NAME) return;
 
     const ssmFailed = failure?.startsWith("Ssm") ?? false;
     const metrics = {
+        ...(ageDays !== undefined && {NpssoAgeDays: ageDays}),
         SsmFailure: Number(ssmFailed),
         ...(!ssmFailed && {
             PsnFailure: Number(!!failure),
@@ -26,7 +27,7 @@ export function recordAuthentication(service: "psn-fetcher" | "psn-refresher", f
             CloudWatchMetrics: [{
                 Namespace: "TrophyQuest/PSN",
                 Dimensions: [["Service"]],
-                Metrics: Object.keys(metrics).map(Name => ({Name, Unit: "Count"})),
+                Metrics: Object.keys(metrics).map(Name => ({Name, Unit: Name === "NpssoAgeDays" ? "None" : "Count"})),
             }],
         },
         Service: service,

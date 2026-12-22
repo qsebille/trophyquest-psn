@@ -5,11 +5,11 @@ import {getMandatoryParam} from "./get-mandatory-param";
 const parameterName = "/trophyquest/psn/npsso";
 const client = new SSMClient({});
 
-export async function getNpsso(): Promise<string> {
+export async function getNpsso(): Promise<{value: string, ageDays?: number}> {
     if (!process.env.AWS_LAMBDA_FUNCTION_NAME) {
         const value = getMandatoryParam("NPSSO").trim();
         if (!value) throw new Error("Local NPSSO is empty");
-        return value;
+        return {value};
     }
 
     let parameter;
@@ -34,5 +34,7 @@ export async function getNpsso(): Promise<string> {
     if (!parameter) throw new AuthFailure("SsmMissing", `Missing SSM parameter ${parameterName}`);
     const value = parameter.Value?.trim();
     if (!value) throw new AuthFailure("SsmEmpty", `Empty SSM parameter ${parameterName}`);
-    return value;
+    const modified = parameter.LastModifiedDate;
+    const elapsed = modified instanceof Date ? Date.now() - modified.getTime() : NaN;
+    return elapsed >= 0 ? {value, ageDays: Math.floor(elapsed / 86_400_000)} : {value};
 }

@@ -252,7 +252,7 @@ call is required. Keep the JSON object at the log event root and verify EMF
 extraction after deployment. Local runs and the rotation helper emit no metrics.
 
 Namespace: `TrophyQuest/PSN`. Single dimension: `Service` (`psn-fetcher` or
-`psn-refresher`). All metrics use Count, with 1 for true and 0 for false.
+`psn-refresher`). The following flags use Count, with 1 for true and 0 for false.
 
 | Metric         | Meaning                                                                                                                     |
 |----------------|-----------------------------------------------------------------------------------------------------------------------------|
@@ -279,3 +279,18 @@ as evidence of rejection or recovery. Idle imports, empty batches and hard
 timeouts can produce no samples. Monitor Lambda invocations and errors
 separately. SampleCount on PsnFailure counts completed PSN authentication
 attempts, not refreshed players.
+
+### NPSSO age alarms
+
+The same authentication event includes `NpssoAgeDays` (unit `None`, same
+namespace and Service dimension) on success and PSN failure. It measures
+whole 24-hour periods since the existing decrypted GetParameter response's
+LastModifiedDate, sampled at read time. A new version starts at zero.
+Failed reads and absent, invalid or future dates omit the sample without
+changing authentication behavior. There is no separate daily job.
+
+For preventive reminders use Maximum >= 45 and >= 55 on hourly
+`Service=psn-refresher` samples. Treat missing data as missing. A rotation
+can leave the previous maximum in the current hour. Verify recovery with
+a fresh sample. Rewriting the same cookie resets the age too. This measures
+parameter age, not Sony cookie issuance, validity or expiration.

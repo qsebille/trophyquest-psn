@@ -11,6 +11,7 @@
     "test": "tsx --test"
   },
   "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1047.0",
     "@aws-sdk/client-s3": "^3.947.0",
     "@aws-sdk/client-ssm": "^3.1047.0",
     "dotenv": "^16.4.5",

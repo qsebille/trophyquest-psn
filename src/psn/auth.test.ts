@@ -12,7 +12,8 @@ test("should_emit_safe_stage_metrics_and_keep_rotation_silent", async t => {
     t.mock.method(Date, "now", () => now);
     let modified: Date | undefined = new Date(now - 45.5 * 86_400_000);
     let ssmError: Error | undefined;
-    t.mock.method(SSMClient.prototype, "send", async () => {
+    t.mock.method(SSMClient.prototype, "send", async (command: {input: {Name: string}}) => {
+        if (command.input.Name.endsWith("oauth-mode")) return {Parameter: {Value: "disabled"}};
         if (ssmError) throw ssmError;
         return {Parameter: {Value: "private-cookie", LastModifiedDate: modified}};
     });

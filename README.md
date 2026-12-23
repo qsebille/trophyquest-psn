@@ -122,10 +122,11 @@ Both local commands load `.env` from the repository root. Unset any stale
 exported `NPSSO` first because dotenv preserves existing environment variables.
 With `AWS_LAMBDA_FUNCTION_NAME` set, both handlers ignore `NPSSO` and read
 `/trophyquest/psn/npsso` in the Lambda region using `GetParameter` with
-decryption. Only the SSM client is reused. Each invocation needing PSN
-authenticates once, including a refresh with multiple players. Empty batches
-and inactive import requests skip authentication. Read failures, missing or
-blank values and failed PSN exchanges stop processing without a fallback.
+decryption. Each invocation needing PSN resolves one authorization payload,
+including a refresh with multiple players. Empty batches and inactive imports
+skip authentication. Missing or blank credentials stop processing. Local
+commands and the rotation script always exchange the NPSSO directly and
+never access the shared session. Only the script intentionally updates SSM.
 
 On macOS, use Node.js 24 with dev dependencies, AWS CLI v2 and credentials
 with `ssm:PutParameter` on the exact parameter ARN. Use a trusted terminal
@@ -257,7 +258,7 @@ Namespace: `TrophyQuest/PSN`. Single dimension: `Service` (`psn-fetcher` or
 | Metric         | Meaning                                                                                                                     |
 |----------------|-----------------------------------------------------------------------------------------------------------------------------|
 | SsmFailure     | Parameter read failed, missing or blank. Published on every attempt.                                                        |
-| PsnFailure     | Either PSN exchange failed. Published only after a successful SSM read.                                                     |
+| PsnFailure     | Either PSN exchange failed. Omitted for SSM and session storage failures.                                                     |
 | PsnRejected    | Authorization returned HTTP 401 or an explicit access_denied/login_required redirect. This does not prove NPSSO expiration. |
 | PsnUnavailable | Authorization returned 408, 429, 5xx, temporarily_unavailable or server_error, or a recognized transport failure occurred.  |
 | PsnUnknown     | Other failures including ambiguous redirects and token responses without an access token.                                   |
@@ -265,7 +266,7 @@ Namespace: `TrophyQuest/PSN`. Single dimension: `Service` (`psn-fetcher` or
 The last three metrics share the sampling rules of PsnFailure. Exactly one
 is 1 on PSN failure. All are 0 on success. The log-only Outcome field is
 Success, a PSN category above, or SsmMissing, SsmEmpty, SsmDenied,
-SsmUnavailable or SsmUnknown. No raw exceptions, tokens or player identifiers
+SsmUnavailable, SsmUnknown, OAuthStoreFailure or OAuthLockTimeout. No raw exceptions, tokens or player identifiers
 are included. The authorize request mirrors psn-api 2.18.0 with manual redirect
 handling and a 15-second timeout. Review it when upgrading psn-api. The SDK
 token exchange hides HTTP status, so missing tokens do not imply rejection.
@@ -340,3 +341,49 @@ fields @timestamp, Service, PsnFailure, PlayersRefreshed
 
 The false group represents successful authentication and true represents
 committed work. An absent group indicates no matching event in the window.
+
+## Shared PSN OAuth session (Lambda only)
+
+Provision the infrastructure first. Both handlers read the non-secret SSM
+switch `/trophyquest/psn/oauth-mode` per active invocation. Missing or
+`disabled` selects the original NPSSO flow. `refresher` enables the scheduled
+worker alone. `enabled` enables both. A denied read or unexpected value fails
+closed. Keep the NPSSO parameter readable even on cache hits. Its version
+and modification time identify the credential generation, not its expiry.
+
+The single `default` item in `trophyquest-prod-psn-oauth` holds the access and
+refresh tokens, absolute deadlines, credential generation, revision and lease.
+Never dump the item or include it in diagnostics. DynamoDB encrypts at rest.
+Principals with GetItem can read the credentials. Restrict operator access.
+The direct token adapter mirrors the distributed psn-api 2.18.0 mobile client
+for HTTP status visibility. Recheck both grants on library upgrades.
+
+Reuse access tokens with over six minutes left. Otherwise a conditional
+75-second lease serializes refresh and bootstrap. Contenders back off for up
+to 80 seconds. The lease covers three 15-second Sony calls plus bounded AWS
+calls. Commit checks owner, deadline and revision. Recheck SSM before commit.
+A change after the last read is picked up on the next invocation. An explicit
+access-token rejection invalidates only that revision for the next invocation.
+Private profiles and ambiguous errors never trigger invalidation.
+
+Bootstrap on first use or manual rotation. Fall back to the NPSSO when the
+refresh token has five minutes or less left or Sony returns HTTP 400 with
+invalid_grant. Never retry a token POST within the same invocation on 429,
+timeout, 5xx or malformed responses. A lost response or failed publication
+after Sony consumes the refresh token may require the NPSSO on the next run.
+The lease cannot make Sony and DynamoDB one transaction.
+
+### Rollout and rollback
+
+1. After approved infrastructure provisioning, deploy via the application CI/CD
+   with the switch disabled. Check both prod aliases, runtime compatibility
+   and existing metrics. Verify the backup NPSSO works before activation.
+2. Set the switch to refresher. Check Initialized, CacheHit when applicable,
+   and at least one Refreshed event plus successful nonempty batches.
+3. Enable both workers, verify a real import, freshness and absence of repeated
+   fallbacks. Monitor the shared Service=psn-oauth EMF stream. Outcomes are
+   log fields, not separate paid metrics. A recovered fallback is a success.
+4. To roll back, set the switch to disabled. In-flight invocations can finish.
+   Verify the next active run. Rotate the NPSSO if rejected. Deploy the prior
+   release through CI/CD if needed. Disabling does not erase the stored session.
+   Rotate the NPSSO before re-enabling if the previous session is suspect.

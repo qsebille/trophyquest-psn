@@ -50,6 +50,7 @@ test("should_decrypt_once_per_invocation_and_use_rotated_credentials", async t =
 
     const requests: GetParameterCommand[] = [];
     t.mock.method(SSMClient.prototype, "send", async (command: GetParameterCommand) => {
+        if (command.input.Name?.endsWith("oauth-mode")) return {Parameter: {Value: "disabled"}};
         requests.push(command);
         return {Parameter: {Value: "value-" + requests.length}};
     });

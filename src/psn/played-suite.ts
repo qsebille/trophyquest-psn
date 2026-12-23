@@ -1,5 +1,5 @@
 import {AuthorizationPayload} from "psn-api";
-import {isAccessDenied, PlayerAccessError} from "./player-access-error";
+import {isTokenRejection, isAccessDenied, PlayerAccessError} from "./player-access-error";
 
 
 const BATCH_SIZE = 200
@@ -47,6 +47,7 @@ async function readPlayedSuites(
         if (!Array.isArray(response?.trophyTitles)) {
             const message = "PSN did not return a trophy title list";
             const error = (response as { error?: { message?: string } } | undefined)?.error;
+            if (error?.message && isTokenRejection(error.message)) throw new Error("invalid_token");
             if (error?.message && isAccessDenied(error.message)) {
                 throw new PlayerAccessError("PRIVATE_TROPHIES", message);
             }

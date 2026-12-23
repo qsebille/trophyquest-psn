@@ -4,7 +4,7 @@ import {getMandatoryParam} from "./config/get-mandatory-param";
 import {insertFailureMetadata, insertSuccessMetadata} from "./postgres/trophyquest-metadata-insert";
 import {recordRefreshFailure, RefreshCandidate, selectPlayers} from "./postgres/trophyquest-player-select";
 import {buildPostgresPool} from "./postgres/utils/pool";
-import {authenticate} from "./psn/auth";
+import {authenticate, handleTokenRejection} from "./psn/auth";
 import {synchronizePlayer} from "./trophyquest/player-sync";
 
 const lambdaName = "psn-refresher";
@@ -53,7 +53,8 @@ export async function refreshBatch(
                     counts.ReconciliationsSucceeded++;
                     console.info(`PSN reconciliation succeeded for ${player.id}: ${deletedLinks} links removed`);
                 }
-            } catch {
+            } catch (error) {
+                await handleTokenRejection(auth, error);
                 console.error(`PSN ${reconcile ? "reconciliation" : "refresh"} failed for ${player.id}`);
                 counts.PlayersFailed++;
                 if (reconcile) counts.ReconciliationsFailed++;

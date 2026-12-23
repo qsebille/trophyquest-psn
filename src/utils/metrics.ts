@@ -1,5 +1,5 @@
 export function emitMetrics(
-    service: "psn-fetcher" | "psn-refresher",
+    service: "psn-fetcher" | "psn-refresher" | "psn-oauth",
     outcome: string,
     metrics: Record<string, number>,
     units: Record<string, "None" | "Seconds">,

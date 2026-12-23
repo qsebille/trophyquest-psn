@@ -5,7 +5,9 @@ import {getMandatoryParam} from "./get-mandatory-param";
 const parameterName = "/trophyquest/psn/npsso";
 const client = new SSMClient({});
 
-export async function getNpsso(): Promise<{value: string, ageDays?: number}> {
+export type Credential = {value: string, ageDays?: number, generation?: string};
+
+export async function getNpsso(): Promise<Credential> {
     if (!process.env.AWS_LAMBDA_FUNCTION_NAME) {
         const value = getMandatoryParam("NPSSO").trim();
         if (!value) throw new Error("Local NPSSO is empty");
@@ -17,7 +19,7 @@ export async function getNpsso(): Promise<{value: string, ageDays?: number}> {
         const response = await client.send(new GetParameterCommand({
             Name: parameterName,
             WithDecryption: true,
-        }));
+        }), {abortSignal: AbortSignal.timeout(4000)});
         parameter = response.Parameter;
     } catch (error) {
         if (error instanceof Error && error.name === "ParameterNotFound") {
@@ -36,5 +38,25 @@ export async function getNpsso(): Promise<{value: string, ageDays?: number}> {
     if (!value) throw new AuthFailure("SsmEmpty", `Empty SSM parameter ${parameterName}`);
     const modified = parameter.LastModifiedDate;
     const elapsed = modified instanceof Date ? Date.now() - modified.getTime() : NaN;
-    return elapsed >= 0 ? {value, ageDays: Math.floor(elapsed / 86_400_000)} : {value};
+    return {
+        value,
+        ...(elapsed >= 0 && {ageDays: Math.floor(elapsed / 86_400_000)}),
+        ...(parameter.Version && modified && Number.isFinite(elapsed) && {generation: parameter.Version + ":" + modified.getTime()}),
+    };
+}
+
+export async function oauthEnabled(service: string): Promise<boolean> {
+    if (!process.env.AWS_LAMBDA_FUNCTION_NAME) return false;
+    try {
+        const {Parameter} = await client.send(new GetParameterCommand({Name: "/trophyquest/psn/oauth-mode"}),
+            {abortSignal: AbortSignal.timeout(4000)});
+        switch (Parameter?.Value) {
+            case "disabled": return false;
+            case "refresher": return service === "psn-refresher";
+            case "enabled": return true;
+        }
+    } catch (error) {
+        if (error instanceof Error && error.name === "ParameterNotFound") return false;
+    }
+    throw new AuthFailure("SsmUnknown", "Cannot read PSN OAuth mode");
 }

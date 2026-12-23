@@ -3,7 +3,7 @@ import {parseArgs} from "node:util";
 import {getMandatoryParam} from "./config/get-mandatory-param.js";
 import {insertFailureMetadata, insertSuccessMetadata} from "./postgres/trophyquest-metadata-insert";
 import {buildPostgresPool} from "./postgres/utils/pool";
-import {authenticate} from "./psn/auth";
+import {authenticate, handleTokenRejection} from "./psn/auth";
 import {PlayerAccessError} from "./psn/player-access-error";
 import {MAX_ATTEMPTS, processPlayerImport} from "./trophyquest/player-import";
 import {importNewPlayer, synchronizePlayer} from "./trophyquest/player-sync";
@@ -11,7 +11,8 @@ import {importNewPlayer, synchronizePlayer} from "./trophyquest/player-sync";
 const lambdaName = "psn-fetcher";
 
 // Keep the import status without passing raw PSN responses to logs or metadata.
-function reportImportFailure(error: unknown): never {
+async function reportImportFailure(auth: Awaited<ReturnType<typeof authenticate>>, error: unknown): Promise<never> {
+    await handleTokenRejection(auth, error);
     if (error instanceof PlayerAccessError) {
         throw new PlayerAccessError(error.status, error.status);
     }
@@ -28,14 +29,14 @@ async function runFetcher(profileName?: string, requestId?: string): Promise<voi
             if (requestId) {
                 await processPlayerImport(pool, requestId, async onlineId => {
                     const auth = await authenticate(lambdaName);
-                    return importNewPlayer(pool, auth, onlineId).catch(reportImportFailure);
+                    return importNewPlayer(pool, auth, onlineId).catch(error => reportImportFailure(auth, error));
                 });
             } else {
                 profileName = profileName || getMandatoryParam("PROFILE_NAME");
                 console.info(`Fetching all PSN data for profile ${profileName}`);
                 const auth = await authenticate(lambdaName);
                 const result = await synchronizePlayer(pool, auth, profileName, "import")
-                    .catch(reportImportFailure);
+                    .catch(error => reportImportFailure(auth, error));
                 if (result === null) {
                     throw new Error("The player changed during the PSN import. Retry the import.");
                 }
